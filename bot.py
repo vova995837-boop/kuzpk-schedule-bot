@@ -289,6 +289,7 @@ def yamk_menu_keyboard():
     rows = [[InlineKeyboardButton(text=f"📚 {label}", callback_data=f"yamk|department|{key}")]
             for key, (label, _description) in DEPARTMENTS.items()]
     rows += [
+        [InlineKeyboardButton(text="👀 Чужое расписание", callback_data="menu|browse_schedule")],
         [InlineKeyboardButton(text="👨‍🏫 Преподаватели", callback_data="yamk|teachers")],
         [InlineKeyboardButton(text="📄 Расписания и документы", callback_data="yamk|docs")],
         [InlineKeyboardButton(text="🌐 Расписание и документы ЯМК", url="https://ymk.yanao.ru/activity/38207/")],
