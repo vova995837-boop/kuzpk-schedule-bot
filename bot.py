@@ -124,8 +124,7 @@ def schedule_menu_keyboard(college_id="kuzpk", hidden_menu=None):
     rows = [
         [InlineKeyboardButton(text="📅 Моё расписание", callback_data="menu|today")] if "schedule" not in hidden else [],
         [InlineKeyboardButton(text="🔔 Звонки", callback_data="menu|bells")] if "bells" not in hidden and college_id != "pgt" else [],
-        ([InlineKeyboardButton(text="👨‍🏫 Преподаватель", callback_data="menu|teachers")] if "teachers" not in hidden else []) + ([InlineKeyboardButton(text="🚪 Кабинет", callback_data="menu|rooms")] if "rooms" not in hidden else []),
-        [InlineKeyboardButton(text="👀 Посмотреть другую группу", callback_data="menu|browse_group")] if "schedule" not in hidden else [],
+        [InlineKeyboardButton(text="👀 Чужое расписание", callback_data="menu|browse_schedule")] if "schedule" not in hidden or "teachers" not in hidden or "rooms" not in hidden else [],
         [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu|home")],
     ]
     rows = [row for row in rows if row]
@@ -367,6 +366,15 @@ async def menu_action(c: CallbackQuery, state: FSMContext):
             return
         kb = await group_keyboard(college_id=college_id)
         await safe_edit(c.message, "🎓 <b>Выбор учебной группы</b>\nВыбери свою группу:", reply_markup=kb or back_button())
+    elif action == "browse_schedule":
+        rows = [
+            [InlineKeyboardButton(text="🎓 Другой группы", callback_data="menu|browse_group")],
+            [InlineKeyboardButton(text="👨‍🏫 Преподавателя", callback_data="menu|teachers")],
+            [InlineKeyboardButton(text="🚪 Кабинета", callback_data="menu|rooms")],
+            [InlineKeyboardButton(text="↩️ Назад", callback_data="menu|schedule")],
+        ]
+        await safe_edit(c.message, "👀 <b>Чужое расписание</b>\nКакое расписание показать?",
+                        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     elif action == "browse_group":
         user = await get_user(c.from_user.id)
         college_id = (user or {}).get("college_id", "kuzpk")
