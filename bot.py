@@ -14,7 +14,7 @@ from aiogram.client.default import DefaultBotProperties
 from dotenv import load_dotenv
 from aiohttp import web
 
-from db import init_db, add_user, get_user, set_group, set_college, set_college_branch, set_role, list_groups, users_for_group, all_users, save_announcement, recent_announcements, save_schedule_update, save_bells_update, schedule_override_groups, get_user_settings, update_user_setting, toggle_sport_subscription, get_sport_subscriptions, users_for_sport, users_for_group_preference, users_with_preference, claim_notification, get_auto_schedule_snapshots, save_auto_schedule_snapshots
+from db import change_card, DEFAULT_HIDDEN, init_db, add_user, get_user, set_group, set_college, set_college_branch, set_role, list_groups, users_for_group, all_users, save_announcement, recent_announcements, save_schedule_update, save_bells_update, schedule_override_groups, get_user_settings, update_user_setting, toggle_sport_subscription, get_sport_subscriptions, users_for_sport, users_for_group_preference, users_with_preference, claim_notification, get_auto_schedule_snapshots, save_auto_schedule_snapshots
 from sheets import get_schedule, get_week_schedule, get_teachers, get_rooms, get_bells, get_entity_names, get_entity_schedule, room_building
 from services import format_schedule, format_week_schedule, format_bells, send_group_announcement, send_college_announcement, send_all_announcement
 from moodle import list_group_courses, categorize_courses, MoodleError, SPECIALTY_CODES
@@ -96,27 +96,22 @@ def is_courses_group(group_name):
     normalized = str(group_name or "").upper().replace("–", "-").replace("—", "-").replace(" ", "")
     return "-" in normalized and len(normalized) >= 5
 
-def main_menu(role="student", group_name=None, college_id="kuzpk", hidden_menu=()):
-    hidden = set(hidden_menu or ())
+def main_menu(role="student", group_name=None, college_id="kuzpk", hidden_menu=None):
+    hidden = set(DEFAULT_HIDDEN if hidden_menu is None else hidden_menu)
     rows = []
     if "schedule" not in hidden:
         rows.append([InlineKeyboardButton(text="📅 Расписание", callback_data="menu|schedule")])
     if "announcements" not in hidden:
         rows.append([InlineKeyboardButton(text="📢 Объявления", callback_data="menu|announcements")])
-    if "group" not in hidden:
-        rows.append([InlineKeyboardButton(text="🎓 Моя группа", callback_data="menu|group")])
     if "notifications" not in hidden:
         rows.append([InlineKeyboardButton(text="🔔 Уведомления", callback_data="settings|notifications")])
     webapp_url = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
-    if webapp_url.startswith("https://"):
+    if "app" not in hidden and webapp_url.startswith("https://"):
         from aiogram.types import WebAppInfo
         rows.insert(0, [InlineKeyboardButton(text="✨ Открыть приложение", web_app=WebAppInfo(url=webapp_url))])
     if is_courses_group(group_name) and college_id == "kuzpk":
         if "courses" not in hidden: rows.append([InlineKeyboardButton(text="📚 Курсы", callback_data="menu|courses")])
         if "education" not in hidden: rows.append([InlineKeyboardButton(text="🎓 Образование", callback_data="menu|education")])
-    if role in ("admin", "starosta", "teacher"):
-        rows.append([InlineKeyboardButton(text="🛠 Управление", callback_data="menu|management")])
-    rows.append([InlineKeyboardButton(text="🏫 Сменить колледж", callback_data="menu|college")])
     rows.append([InlineKeyboardButton(text="⚙️ Настройки", callback_data="settings|home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -124,20 +119,19 @@ def back_button(destination="home"):
     label = "🏠 Главное меню" if destination == "home" else "↩️ Назад"
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data=f"menu|{destination}")]])
 
-def schedule_menu_keyboard(college_id="kuzpk", hidden_menu=()):
-    hidden = set(hidden_menu or ())
+def schedule_menu_keyboard(college_id="kuzpk", hidden_menu=None):
+    hidden = set(DEFAULT_HIDDEN if hidden_menu is None else hidden_menu)
     rows = [
         [InlineKeyboardButton(text="📅 Моё расписание", callback_data="menu|today")] if "schedule" not in hidden else [],
         [InlineKeyboardButton(text="🔔 Звонки", callback_data="menu|bells")] if "bells" not in hidden and college_id != "pgt" else [],
         ([InlineKeyboardButton(text="👨‍🏫 Преподаватель", callback_data="menu|teachers")] if "teachers" not in hidden else []) + ([InlineKeyboardButton(text="🚪 Кабинет", callback_data="menu|rooms")] if "rooms" not in hidden else []),
-        [InlineKeyboardButton(text="🎓 Группа / специальность", callback_data="menu|group")] if "group" not in hidden else [],
         [InlineKeyboardButton(text="👀 Посмотреть другую группу", callback_data="menu|browse_group")] if "schedule" not in hidden else [],
         [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu|home")],
     ]
     rows = [row for row in rows if row]
     if college_id == "kemtip":
         rows = [[kemtip_button("🔔 Звонки", "bells") if b.callback_data == "menu|bells" else b for b in row] for row in rows]
-        rows.insert(-1, [kemtip_button("🎓 Экзамены", "exams"), kemtip_button("Исходные страницы", "classes|0|0|0")])
+        if "documents" not in hidden: rows.insert(-1, [kemtip_button("🎓 Экзамены", "exams"), kemtip_button("Исходные страницы", "classes|0|0|0")])
     if college_id == "kuzpk":
         if "education" not in hidden: rows.insert(-1, [InlineKeyboardButton(text="📚 Образование и документы", callback_data="menu|education_schedule")])
         if "sports" not in hidden: rows.insert(-1, [InlineKeyboardButton(text="🏅 Спортивные секции", callback_data="menu|sports")])
@@ -318,7 +312,7 @@ async def remove_old_keyboard(m: Message):
 @dp.callback_query(F.data.startswith("menu|"))
 async def menu_action(c: CallbackQuery, state: FSMContext):
     action = c.data.split("|", 1)[1]
-    if action in ("home", "schedule"):
+    if action == "schedule":
         user = await get_user(c.from_user.id)
         if user and user.get("college_id") == "yamk":
             await safe_edit(c.message, "🏫 <b>ЯМК · Салехард</b>\n\nВыбери отделение или преподавателя:", reply_markup=yamk_menu_keyboard())
@@ -435,7 +429,7 @@ EDUCATION_TYPES = {
 
 MENU_SETTING_LABELS = {
     "schedule": "📅 Расписание", "bells": "🔔 Звонки", "teachers": "👨‍🏫 Преподаватели",
-    "rooms": "🚪 Аудитории", "group": "🎓 Моя группа", "courses": "📚 Курсы",
+    "rooms": "🚪 Аудитории", "app": "Мини-приложение", "documents": "Документы КемТИПиСУ", "courses": "📚 Курсы",
     "education": "🎓 Образование", "sports": "🏅 Спортивные секции",
     "announcements": "📢 Объявления", "notifications": "🔔 Уведомления",
 }
@@ -465,12 +459,17 @@ async def show_settings(target, uid, page="home"):
         for key, label in NOTIFICATION_LABELS.items():
             enabled = bool(prefs[key])
             buttons.append([InlineKeyboardButton(text=f"{'✅' if enabled else '▫️'} {label}", callback_data=f"settings|notify_toggle|{key}")])
-        buttons += [[InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu|home")]]
-        text = "🔔 <b>Уведомления</b>\n\nРасписание и напоминания приходят только по выбранной основной группе и секциям. Начало пар и перемены можно включить отдельно."
+        buttons += [[InlineKeyboardButton(text="↩️ Выйти из уведомлений", callback_data="settings|home")], [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu|home")]]
+        text = "🔔 <b>Уведомления</b>\n\nРасписание и напоминания приходят только по выбранной основной группе и секциям. Каждый вид уведомлений можно отключить отдельно."
     else:
         buttons = [[InlineKeyboardButton(text="🧩 Кнопки главного меню", callback_data="settings|menu")],
                    [InlineKeyboardButton(text="🔔 Уведомления", callback_data="settings|notifications")],
                    [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu|home")]]
+        user = await get_user(uid) or {}
+        buttons[:0] = [[InlineKeyboardButton(text="🎓 Моя группа · " + (user.get("group_name") or "выбрать"), callback_data="menu|group")],
+                       [InlineKeyboardButton(text="🏫 Сменить колледж", callback_data="menu|college")]]
+        if uid == ADMIN_ID or user.get("role") in ("admin", "starosta", "teacher"):
+            buttons.insert(-1, [InlineKeyboardButton(text="🛠 Управление", callback_data="menu|management")])
         text = "⚙️ <b>Настройки Степаши</b>\n\nНастрой меню и уведомления под себя."
     await safe_edit(target, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
@@ -1203,15 +1202,12 @@ async def schedule_import_confirm(c: CallbackQuery, state: FSMContext):
         count = await save_schedule_update(college_id, rows, data.get("pending_schedule_source", ""),
                                           c.from_user.id, branch,
                                           data.get("pending_schedule_replace_days", []))
-        new_schedule = {key: [] for key in affected}
-        for row in rows:
-            key = (str(row.get("group") or "").strip(), str(row.get("date") or "").strip())
-            if key in new_schedule:
-                new_schedule[key].append(row)
-        for (group, raw_day), previous in old_schedule.items():
-            updated = new_schedule.get((group, raw_day), [])
-            if _schedule_signature(previous) != _schedule_signature(updated):
-                await _send_schedule_change(group, raw_day, previous, updated, college_id)
+        changes = {}
+        for (group, raw_day), previous in sorted(old_schedule.items()):
+            updated = await get_schedule(group, date.fromisoformat(raw_day), college_id, branch or None)
+            changes.setdefault(group, []).extend(dated_changes(raw_day, previous, updated))
+        for group, items in changes.items():
+            await _send_schedule_change(group, items, college_id)
     except Exception as exc:
         logging.exception("Не удалось сохранить обновление расписания")
         await c.answer("Не удалось сохранить расписание.", show_alert=True)
@@ -1452,7 +1448,7 @@ async def start(m: Message, state: FSMContext):
     role = "admin" if m.from_user.id == ADMIN_ID else (user["role"] if user else "student")
     await add_user(m.from_user.id, m.from_user.full_name, role)
     user = await get_user(m.from_user.id)
-    if user.get("college_id") == "yamk" and user.get("college_selected"):
+    if user.get("college_id") == "yamk" and user.get("college_selected") and not user.get("group_name"):
         await remove_old_keyboard(m)
         await m.answer("🏫 <b>ЯМК · Салехард</b>\n\nВыбери отделение или преподавателя:", reply_markup=yamk_menu_keyboard())
         return
@@ -2160,52 +2156,95 @@ def _schedule_row_label(row):
     return ", ".join(parts)
 
 
+_change_fields = ("lesson_no", "lesson", "subject", "teacher", "room", "start", "end")
+
+
 def _schedule_signature(rows):
-    fields = ("lesson_no", "lesson", "subject", "teacher", "room")
-    return sorted(tuple(str(row.get(field) or "").strip() for field in fields) for row in rows)
+    return sorted(tuple(str(row.get(k) if row.get(k) is not None else "").strip() for k in _change_fields) for row in rows)
 
 
-def _schedule_change_kind(old_rows, new_rows):
-    has_transfer = has_teacher_change = False
-    for old in old_rows:
-        same_subject = [new for new in new_rows if str(old.get("subject") or "") == str(new.get("subject") or "")]
-        if not same_subject:
-            return "cancellations"
-        same_pair = [new for new in same_subject if str(old.get("lesson_no")) == str(new.get("lesson_no"))]
-        if not same_pair:
-            has_transfer = True
-            continue
-        if any(old.get("room") != new.get("room") for new in same_pair):
-            has_transfer = True
-        if any(old.get("teacher") != new.get("teacher") and old.get("room") == new.get("room") for new in same_pair):
-            has_teacher_change = True
-    if has_transfer:
-        return "transfers"
-    if has_teacher_change:
-        return "teacher_changes"
-    return "schedule_changes"
-
-
-async def _send_schedule_change(group, schedule_date, old_rows, new_rows, college_id="kuzpk"):
-    preference = _schedule_change_kind(old_rows, new_rows)
-    audience = await users_for_group_preference(group, college_id, preference)
-    if not audience:
-        return
-    previous = "\n".join("• " + escape(_schedule_row_label(row)) for row in old_rows[:4]) or "занятий не было"
-    updated = "\n".join("• " + escape(_schedule_row_label(row)) for row in new_rows[:4]) or "занятия сняты"
-    day_label = date.fromisoformat(schedule_date).strftime("%d.%m.%Y")
-    message = ("🐶 <b>Гав-гав! Изменения в расписании!</b>\n\n"
-               f"У группы <b>{escape(group)}</b> обновилось расписание · {escape(COLLEGES.get(college_id, college_id))}.\n\n"
-               f"📅 {day_label}\n❌ <b>Было:</b>\n{previous}\n\n🐾 <b>Стало:</b>\n{updated}\n\n"
-               "Я уже обновил расписание — загляни проверить ❤️")
-    raw_key = f"schedule:{group}:{schedule_date}:{hashlib.sha256((repr(old_rows)+repr(new_rows)).encode()).hexdigest()}"
-    for uid in audience:
-        try:
-            if not await claim_notification(raw_key + f":{uid}"):
+def changed_pairs(before, after):
+    old, new = _schedule_signature(before), _schedule_signature(after)
+    for row in old[:]:
+        if row in new:
+            old.remove(row)
+            new.remove(row)
+    result = []
+    # Match the same lesson before matching replacements in the same slot.
+    for match in (lambda a,b: a[:3] == b[:3], lambda a,b: a[2] == b[2] and a[2], lambda a,b: a[0] == b[0]):
+        for a in old[:]:
+            b = next((b for b in new if match(a,b)), None)
+            if b is None:
                 continue
-            await bot.send_message(uid, message)
+            old.remove(a)
+            new.remove(b)
+            category = "schedule_changes" if a[2] != b[2] else "transfers" if a[:2] != b[:2] or a[4:] != b[4:] else "teacher_changes"
+            labels = ("пара", "урок", "предмет", "преподаватель", "кабинет", "начало", "конец")
+            details = [f"{labels[i]}: {a[i] or '—'} → {b[i] or '—'}" for i in range(len(a)) if a[i] != b[i]]
+            result.append((category, f"{b[0]} пара · {b[2]}\n" + "; ".join(details)))
+    for kind, prefix, items in (("cancellations","Отменена",old), ("schedule_changes","Добавлена",new)):
+        for row in items:
+            result.append((kind, f"{prefix} {row[0]} пара · " + " · ".join(filter(None,row[2:]))))
+    return result
+
+
+from weakref import WeakValueDictionary
+_card_locks = WeakValueDictionary()
+
+
+def card_lock(uid):
+    return _card_locks.setdefault(uid, asyncio.Lock())
+
+
+def dated_changes(day, before, after):
+    return [(kind, f"{date.fromisoformat(day):%d.%m} · {text}") for kind, text in changed_pairs(before, after)]
+
+
+async def _send_schedule_change(group, changes, college_id="kuzpk"):
+    audience = {}
+    for kind in {kind for kind, _ in changes}:
+        for uid in await users_for_group_preference(group, college_id, kind):
+            audience.setdefault(uid,set()).add(kind)
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Выйти из уведомлений", callback_data="card|exit"),
+        InlineKeyboardButton(text="🏠 Главная", callback_data="card|home")]])
+    for uid, kinds in audience.items():
+        lines = [text for kind,text in changes if kind in kinds]
+        body = f"🐶 Гав! Изменения · {group}\n\n" + "\n\n".join(lines)
+        message = escape(body[:3950])
+        try:
+            async with card_lock(uid):
+                mid = await change_card(uid)
+                if mid:
+                    try:
+                        await bot.edit_message_text(message, chat_id=uid, message_id=mid, reply_markup=markup)
+                        continue
+                    except TelegramBadRequest as exc:
+                        reason = str(exc).lower()
+                        if "not modified" in reason:
+                            continue
+                        if "message to edit not found" not in reason and "can't be edited" not in reason:
+                            raise
+                        if "can't be edited" in reason:
+                            await bot.delete_message(uid, mid)
+                sent = await bot.send_message(uid, message, reply_markup=markup)
+                await change_card(uid, save=sent.message_id)
         except Exception:
-            logging.exception("Не удалось отправить уведомление об изменении расписания группе %s", group)
+            logging.exception("Ошибка обновления карточки изменений для %s", uid)
+
+
+@dp.callback_query(F.data.startswith("card|"))
+async def close_change_card(c: CallbackQuery):
+    uid = c.from_user.id
+    async with card_lock(uid):
+        if c.data == "card|exit":
+            await c.message.delete()
+        else:
+            user = await get_user(uid) or {}
+            prefs = await get_user_settings(uid)
+            await safe_edit(c.message, "🏠 <b>Главное меню</b>", reply_markup=main_menu(user.get("role"), user.get("group_name"), user.get("college_id"), prefs["hidden_menu"]))
+        await change_card(uid, forget=c.message.message_id)
+    await c.answer()
 
 
 async def sync_kuzpk_schedule():
@@ -2222,11 +2261,14 @@ async def sync_kuzpk_schedule():
         await save_schedule_update("kuzpk", updated_rows, "raspis.kuzpcdesk.ru/cg.htm", 0,
                                    replace_days=list(changed_keys))
     if not first_sync:
-        for key in changed_keys:
+        changes = {}
+        for key in sorted(changed_keys):
             new_rows = buckets[key]
             old_rows = old_buckets.get(key)
             if old_rows is not None and old_rows != new_rows:
-                await _send_schedule_change(key[0], key[1], old_rows, new_rows, "kuzpk")
+                changes.setdefault(key[0], []).extend(dated_changes(key[1], old_rows, new_rows))
+        for group, items in changes.items():
+            await _send_schedule_change(group, items, "kuzpk")
     await save_auto_schedule_snapshots("kuzpk", buckets)
     logging.info("Обновлён источник расписания КузПК: %s групповых дней, %s занятий", len(buckets), len(rows))
 

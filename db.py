@@ -9,6 +9,10 @@ def _database_path():
         path.parent.mkdir(parents=True, exist_ok=True)
     return str(path)
 
+DEFAULT_HIDDEN = ["announcements", "notifications", "courses", "education", "sports", "teachers", "rooms", "bells", "app", "documents"]
+DEFAULT_HIDDEN_JSON = json.dumps(DEFAULT_HIDDEN)
+
+
 async def init_db():
     async with aiosqlite.connect(_database_path()) as db:
         await db.execute("""CREATE TABLE IF NOT EXISTS users(
@@ -52,7 +56,11 @@ async def init_db():
             class_bells INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY(telegram_id) REFERENCES users(telegram_id) ON DELETE CASCADE)""")
         setting_columns = {row[1] for row in await (await db.execute("PRAGMA table_info(user_settings)")).fetchall()}
-        await db.execute("INSERT OR IGNORE INTO user_settings(telegram_id) SELECT telegram_id FROM users")
+        await db.execute("INSERT OR IGNORE INTO user_settings(telegram_id,hidden_menu,sports_reminders,class_bells) SELECT telegram_id,?,1,1 FROM users", (DEFAULT_HIDDEN_JSON,))
+        await db.execute("CREATE TABLE IF NOT EXISTS change_cards(uid INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
+        migration = await db.execute("INSERT OR IGNORE INTO data_migrations(name) VALUES('compact_menu_v1')")
+        if migration.rowcount:
+            await db.execute("UPDATE user_settings SET hidden_menu=? WHERE hidden_menu='[]'", (DEFAULT_HIDDEN_JSON,))
         await db.execute("""CREATE TABLE IF NOT EXISTS sports_subscriptions(
             telegram_id INTEGER NOT NULL, section_id TEXT NOT NULL,
             PRIMARY KEY(telegram_id,section_id))""")
@@ -81,7 +89,7 @@ async def add_user(uid, name, role="student"):
     async with aiosqlite.connect(_database_path()) as db:
         await db.execute("INSERT INTO users(telegram_id,full_name,role) VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET full_name=excluded.full_name",
                          (uid, name, role))
-        await db.execute("INSERT OR IGNORE INTO user_settings(telegram_id) VALUES(?)", (uid,))
+        await db.execute("INSERT OR IGNORE INTO user_settings(telegram_id,hidden_menu,sports_reminders,class_bells) VALUES(?,?,1,1)", (uid, DEFAULT_HIDDEN_JSON))
         await db.commit()
 
 async def get_user(uid):
@@ -136,9 +144,9 @@ async def all_users():
 
 
 DEFAULT_USER_SETTINGS = {
-    "hidden_menu": [], "notifications_enabled": 1, "schedule_changes": 1,
+    "hidden_menu": DEFAULT_HIDDEN, "notifications_enabled": 1, "schedule_changes": 1,
     "cancellations": 1, "transfers": 1, "teacher_changes": 1,
-    "sports_reminders": 0, "class_bells": 0,
+    "sports_reminders": 1, "class_bells": 1,
 }
 
 
@@ -166,7 +174,7 @@ async def update_user_setting(uid, key, value):
     else:
         value = int(bool(value))
     async with aiosqlite.connect(_database_path()) as db:
-        await db.execute("INSERT OR IGNORE INTO user_settings(telegram_id) VALUES(?)", (uid,))
+        await db.execute("INSERT OR IGNORE INTO user_settings(telegram_id,hidden_menu,sports_reminders,class_bells) VALUES(?,?,1,1)", (uid, DEFAULT_HIDDEN_JSON))
         await db.execute(f"UPDATE user_settings SET {key}=? WHERE telegram_id=?", (value, uid))
         await db.commit()
 
@@ -369,3 +377,14 @@ async def get_bells_override(college_id):
         cur = await db.execute("SELECT rows_json FROM bell_schedule_overrides WHERE college_id=?", (college_id,))
         row = await cur.fetchone()
     return json.loads(row[0]) if row else None
+
+async def change_card(uid, *, save=None, forget=None):
+    async with aiosqlite.connect(_database_path()) as db:
+        if save is not None:
+            await db.execute("INSERT OR REPLACE INTO change_cards VALUES(?,?)", (uid, save))
+        elif forget is not None:
+            await db.execute("DELETE FROM change_cards WHERE uid=? AND message_id=?", (uid, forget))
+        else:
+            row = await (await db.execute("SELECT message_id FROM change_cards WHERE uid=?", (uid,))).fetchone()
+            return row[0] if row else None
+        await db.commit()
